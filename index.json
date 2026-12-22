@@ -1,1 +1,22 @@
 
+{
+  "category:music": [
+    {
+      "id": "internet-archive-flac",
+      "name": "Internet Archive FLAC",
+      "author": "rrarvin9-spec",
+      "version": "1.0.0",
+      "code": 0,
+      "type": "MODULE",
+      "description": "Free music search and streaming from Internet Archive. Only actual FLAC files are listed.",
+      "tags": ["FLAC", "LOSSLESS"],
+      "size": 0,
+      "download": "https://raw.githubusercontent.com/rrarvin9-spec/rechord-flac-streaming/main/internet-archive.js",
+      "lastUpdated": "2026-12-22",
+      "trusted": false,
+      "featured": false,
+      "nsfw": false
+    }
+  ]
+}
+

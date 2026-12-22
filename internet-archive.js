@@ -1,115 +1,105 @@
-// ReChord source module: Internet Archive FLAC
-// Uses public Internet Archive search and metadata endpoints.
-// Only returns files that are actually listed as FLAC.
+// ReChord module: Internet Archive FLAC
+// Searches public Internet Archive audio items and returns only real FLAC files.
 
 const SEARCH_API = "https://archive.org/advancedsearch.php";
 const METADATA_API = "https://archive.org/metadata/";
 
-const textValue = (value, fallback = "") =>
-  Array.isArray(value) ? String(value[0] ?? fallback) :
-  value == null ? fallback : String(value);
+function valueOf(value, fallback) {
+  if (Array.isArray(value)) return String(value[0] == null ? (fallback || "") : value[0]);
+  return value == null ? (fallback || "") : String(value);
+}
 
 async function getJson(url) {
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`Internet Archive HTTP ${response.status}`);
+  if (!response || !response.ok) throw new Error("Internet Archive request failed");
   return response.json();
 }
 
-function buildSearchUrl(term) {
-  const params = new URLSearchParams();
-  // Restrict to audio items and search the supplied phrase.
-  params.set("q", `mediatype:audio AND "${term.replace(/"/g, " ")}"`);
-  for (const field of ["identifier", "title", "creator", "licenseurl"]) {
-    params.append("fl[]", field);
-  }
-  params.set("rows", "20");
-  params.set("page", "1");
-  params.set("output", "json");
-  params.append("sort[]", "downloads desc");
-  return `${SEARCH_API}?${params.toString()}`;
+function searchUrl(term, limit) {
+  const q = 'mediatype:audio AND "' + term.replace(/"/g, " ") + '"';
+  const fields = ["identifier", "title", "creator", "licenseurl"]
+    .map(function (field) { return "&fl%5B%5D=" + encodeURIComponent(field); })
+    .join("");
+  return SEARCH_API + "?q=" + encodeURIComponent(q) + fields +
+    "&rows=" + encodeURIComponent(String(Math.min(Math.max(Number(limit) || 20, 1), 50))) +
+    "&page=1&output=json&sort%5B%5D=downloads+desc";
 }
 
-async function flacFilesFor(identifier) {
+async function getFlacFiles(identifier) {
   const data = await getJson(METADATA_API + encodeURIComponent(identifier));
   const files = Array.isArray(data.files) ? data.files : [];
-  return files.filter(file => {
-    const name = textValue(file.name).toLowerCase();
-    const format = textValue(file.format).toLowerCase();
-    return name.endsWith(".flac") || format === "flac";
+  return files.filter(function (file) {
+    const name = valueOf(file.name, "").toLowerCase();
+    const format = valueOf(file.format, "").toLowerCase();
+    return name.slice(-5) === ".flac" || format === "flac";
   });
 }
 
-export async function searchTracks(query) {
-  const term = String(query ?? "").trim();
+export async function searchTracks(query, limit, context) {
+  const term = String(query || "").trim();
   if (!term) return { tracks: [], total: 0 };
 
-  const data = await getJson(buildSearchUrl(term));
-  const items = data?.response?.docs ?? [];
+  const data = await getJson(searchUrl(term, limit));
+  const items = data && data.response && Array.isArray(data.response.docs)
+    ? data.response.docs : [];
 
-  // Limit parallel metadata lookups to the first 20 search results.
-  const groups = await Promise.all(items.map(async item => {
-    const identifier = textValue(item.identifier);
+  const groups = await Promise.all(items.map(async function (item) {
+    const identifier = valueOf(item.identifier, "");
     if (!identifier) return [];
     try {
-      const files = await flacFilesFor(identifier);
-      return files.map(file => {
-        const filename = textValue(file.name);
-        const albumTitle = textValue(item.title, identifier);
-        const artist = textValue(item.creator, "Unknown artist");
+      const files = await getFlacFiles(identifier);
+      return files.map(function (file) {
+        const filename = valueOf(file.name, "");
+        const artist = valueOf(item.creator, "Unknown artist");
+        const title = filename.split("/").pop().replace(/\.flac$/i, "").replace(/[_-]+/g, " ");
         return {
-          id: `${identifier}::${filename}`,
-          title: filename.split("/").pop().replace(/\.flac$/i, "").replace(/[_-]+/g, " "),
-          artist,
-          artistId: artist,
-          album: albumTitle,
+          id: identifier + "::" + filename,
+          title: title || valueOf(item.title, identifier),
+          artist: artist,
+          album: valueOf(item.title, identifier),
           albumId: identifier,
-          albumCover: `https://archive.org/services/img/${encodeURIComponent(identifier)}`,
-          duration: Number(file.length) || 0,
-          trackNumber: 0,
-          audioQuality: "Lossless",
+          albumCover: "https://archive.org/services/img/" + encodeURIComponent(identifier),
+          duration: Math.round(Number(file.length) || 0),
+          audioQuality: "LOSSLESS FLAC",
           format: "FLAC",
-          availableQualities: ["FLAC"],
-          sourcePage: `https://archive.org/details/${encodeURIComponent(identifier)}`,
-          license: textValue(item.licenseurl, "Check rights on the item page")
+          availableQualities: ["FLAC"]
         };
       });
-    } catch (_) {
+    } catch (error) {
       return [];
     }
   }));
 
-  const tracks = groups.flat();
-  return { tracks, total: tracks.length };
+  const tracks = groups.flat().slice(0, Math.min(Math.max(Number(limit) || 20, 1), 50));
+  return { tracks: tracks, total: tracks.length };
 }
 
-export async function getTrackStreamUrl(track) {
-  const id = String(track?.id ?? "");
+export async function getTrackStreamUrl(trackId, preferredQuality, context) {
+  const id = String(trackId || "");
   const splitAt = id.indexOf("::");
   if (splitAt <= 0) throw new Error("Invalid Internet Archive track ID");
 
   const identifier = id.slice(0, splitAt);
   const filename = id.slice(splitAt + 2);
-  if (!filename.toLowerCase().endsWith(".flac")) {
+  if (!filename || filename.toLowerCase().slice(-5) !== ".flac") {
     throw new Error("Selected file is not FLAC");
   }
 
-  // Re-check metadata before returning a playable URL.
   const data = await getJson(METADATA_API + encodeURIComponent(identifier));
   const files = Array.isArray(data.files) ? data.files : [];
-  const file = files.find(entry => textValue(entry.name) === filename);
+  const file = files.find(function (entry) {
+    return valueOf(entry.name, "") === filename;
+  });
   if (!file) throw new Error("FLAC file is no longer available");
 
   const encodedPath = filename.split("/").map(encodeURIComponent).join("/");
   return {
-    streamUrl: `https://archive.org/download/${encodeURIComponent(identifier)}/${encodedPath}`,
+    streamUrl: "https://archive.org/download/" + encodeURIComponent(identifier) + "/" + encodedPath,
     track: {
-      id,
-      audioQuality: "Lossless",
+      id: id,
+      audioQuality: "LOSSLESS FLAC",
       mimeType: "audio/flac",
-      bitDepth: 0,
-      sampleRate: 0,
-      bitrate: 0,
-      audioModes: ["FLAC"]
+      audioModes: ["STEREO"]
     }
   };
 }
